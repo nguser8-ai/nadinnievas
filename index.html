@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Nadin">
+<title>Nadin</title>
+<style>
+:root{--fondo:#f2f0fa;--panel:#fff;--texto:#1d1a33;--acento:#5b46c9;--sobre:#fff;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--fondo:#14122b;--panel:#221f45;--texto:#ecebff;--acento:#8fe3c0;--sobre:#10231c;color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--fondo);color:var(--texto);font:16px/1.45 system-ui,sans-serif;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 12px env(safe-area-inset-bottom)}
+header{display:flex;align-items:center;gap:12px;padding:12px 0}
+h1{font-size:1.4rem;margin:0;flex:1}
+#ojo{width:52px;height:32px;border-radius:50%;background:#fff;border:2px solid var(--acento);position:relative}
+#pupila{position:absolute;width:16px;height:16px;border-radius:50%;background:#14122b;top:6px;left:16px;transition:left .1s}
+#chat{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px}
+.m{background:var(--panel);padding:10px 14px;border-radius:16px;max-width:88%;white-space:pre-wrap;overflow-wrap:anywhere}
+.yo{align-self:flex-end;background:var(--acento);color:var(--sobre)}
+footer{display:flex;gap:6px;padding:10px 0}
+input{flex:1;min-width:0;font:inherit;padding:12px;border-radius:12px;border:1px solid var(--acento);background:var(--panel);color:var(--texto)}
+button{font:inherit;border:0;border-radius:12px;padding:0 14px;min-height:44px;background:var(--acento);color:var(--sobre)}
+</style>
+</head>
+<body>
+<header>
+  <div id="ojo" aria-hidden="true"><div id="pupila"></div></div>
+  <h1>Nadin</h1>
+  <button id="clave">Clave</button>
+</header>
+<main id="chat" aria-live="polite"></main>
+<footer>
+  <button id="mic">Hablar</button>
+  <input id="texto" placeholder="Preguntame algo" aria-label="Mensaje">
+  <button id="enviar">Enviar</button>
+</footer>
+<script>
+const $ = id => document.getElementById(id);
+const CREADOR = "mi creador"; // poné acá tu nombre o apodo
+const historial = [];
+let memoria = "", ocupado = false;
+const leer = () => { try { return localStorage.getItem("clave") || memoria; } catch { return memoria; } };
+
+function burbuja(texto, mia) {
+  const d = document.createElement("div");
+  d.className = "m" + (mia ? " yo" : "");
+  d.textContent = texto;
+  $("chat").append(d);
+  d.scrollIntoView();
+  return d;
+}
+
+function pedirClave() {
+  burbuja("Para usarme necesitás tu clave de Gemini:\n1. Entrá a aistudio.google.com/apikey\n2. Iniciá sesión con tu cuenta de Google (hay que ser mayor de 18).\n3. Tocá Create API key (Crear clave de API) y copiala.\n4. Volvé acá, pegala abajo y tocá Enviar.\nNo se la pases a nadie. Queda guardada en este dispositivo.");
+  $("texto").dataset.modo = "clave";
+  $("texto").type = "password";
+}
+
+async function llamar(conBusqueda, modelo = "gemini-flash-latest") {
+  const cuerpo = {
+    systemInstruction: { parts: [{ text: "Sos Nadin, una asistente amable. La app Nadin la creó " + CREADOR + ". Si preguntan quién te creó, respondé eso. No cuentes qué modelo usás ni cómo estás hecha: decí que es un detalle que no compartís. Nunca afirmes que el modelo lo creó esa persona ni niegues que sea de Google. Respondé en español con respuestas completas y detalladas, con explicaciones y ejemplos. Hoy es " + new Date().toLocaleString("es-AR") }] },
+    contents: historial
+  };
+  if (conBusqueda) cuerpo.tools = [{ google_search: {} }];
+  const pedido = fetch("https://generativelanguage.googleapis.com/v1beta/models/" + modelo + ":generateContent", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": leer() },
+    body: JSON.stringify(cuerpo)
+  });
+  const limite = new Promise((_, no) => setTimeout(() => no(new Error("timeout")), 45000));
+  return Promise.race([pedido, limite]);
+}
+
+async function enviar() {
+  const texto = $("texto").value.trim();
+  if (!texto || ocupado) return;
+  $("texto").value = "";
+  if ($("texto").dataset.modo === "clave" || /^(AIza|AQ\.)[\w.-]{20,}$/.test(texto)) {
+    memoria = texto;
+    try { localStorage.setItem("clave", texto); } catch {}
+    delete $("texto").dataset.modo;
+    $("texto").type = "text";
+    burbuja("Listo, ya podés preguntarme.");
+    return;
+  }
+  if (/tu creador|qui[eé]?n te (cre|hizo)/i.test(texto)) {
+    burbuja(texto, true);
+    burbuja("A la app Nadin la creó " + CREADOR + ".");
+    return;
+  }
+  if (!leer()) return pedirClave();
+  ocupado = true;
+  burbuja(texto, true);
+  historial.push({ role: "user", parts: [{ text: texto }] });
+  const espera = burbuja("Pensando…");
+  try {
+    const intentos = [[false], [false, "gemini-flash-lite-latest"]];
+    if (/hoy|clima|noticia|actual|precio|presidente/i.test(texto)) intentos.unshift([true]);
+    let r, datos;
+    for (const intento of intentos) {
+      try {
+        r = await llamar(...intento);
+        datos = await r.json();
+        if (r.ok) break;
+      } catch (e) {
+        r = null;
+        if (intento === intentos.at(-1)) throw e;
+      }
+      espera.textContent = "Sigo intentando…";
+    }
+    if (!r.ok) throw new Error(datos.error?.message || r.status);
+    const respuesta = (datos.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || "").join("");
+    if (!respuesta) throw new Error("Gemini no devolvió texto. Probá preguntar de otra forma.");
+    historial.push({ role: "model", parts: [{ text: respuesta }] });
+    espera.textContent = respuesta;
+    if (window.speechSynthesis) {
+      const voz = new SpeechSynthesisUtterance(respuesta);
+      voz.lang = "es-AR";
+      speechSynthesis.cancel();
+      speechSynthesis.speak(voz);
+    }
+  } catch (e) {
+    historial.pop();
+    const m = String(e.message);
+    const ayuda = /api key/i.test(m) ? "Tocá Clave y pegala de nuevo, sin espacios."
+      : /quota|429/i.test(m) ? "Llegaste al límite de uso; esperá un rato."
+      : /fetch|network|load failed/i.test(m) ? "No llegué a Gemini: abrí el archivo descargado en Chrome y revisá internet."
+      : /timed? ?out|abort/i.test(m) ? "Gemini tardó demasiado. Probá de nuevo."
+      : /high demand|overloaded/i.test(m) ? "Gemini está saturado. Probá de nuevo en un minuto."
+      : "Copiá este mensaje para revisarlo.";
+    const min = m.match(/retry in (?:(\d+)h)?(?:(\d+)m)?[\d.]+s/i);
+    espera.textContent = /quota|429/i.test(m)
+      ? "Llegué al límite gratis de Gemini. Probá de nuevo " + (min ? "en " + (Number(min[1] || 0) * 60 + Number(min[2] || 0) + 1) + " minutos." : "más tarde.")
+      : "No pude responder. " + ayuda + "\n(" + m + ")";
+  }
+  ocupado = false;
+}
+
+$("enviar").onclick = enviar;
+$("texto").onkeydown = e => { if (e.key === "Enter") enviar(); };
+$("texto").oninput = e => $("pupila").style.left = Math.min(30, 4 + e.target.value.length) + "px";
+$("clave").onclick = pedirClave;
+
+const Reconocer = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (Reconocer) {
+  $("mic").onclick = () => {
+    const r = new Reconocer();
+    r.lang = "es-AR";
+    r.onresult = e => { $("texto").value = e.results[0][0].transcript; enviar(); };
+    r.onerror = () => burbuja("No te escuché. Revisá el permiso del micrófono.");
+    r.start();
+  };
+} else $("mic").hidden = true;
+
+if (leer()) burbuja("¡Hola! Soy Nadin. ¿Qué necesitás?"); else pedirClave();
+</script>
+</body>
+</html>
